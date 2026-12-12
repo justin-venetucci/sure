@@ -211,15 +211,26 @@ export default class extends Controller {
 
     this.#createGradients(svg, sankeyData.links);
 
+    // Behind the flows, so a flow crossing a bar's column keeps its own hover.
+    const hitAreas = this.#drawHitAreas(
+      svg,
+      sankeyData.nodes,
+      effectivePadding,
+    );
     const linkPaths = this.#drawLinks(svg, sankeyData.links);
     const { nodeGroups, hiddenLabels } = this.#drawNodes(
       svg,
       sankeyData.nodes,
       width,
-      effectivePadding,
     );
 
-    this.#attachHoverEvents(linkPaths, nodeGroups, sankeyData, hiddenLabels);
+    this.#attachHoverEvents(
+      linkPaths,
+      nodeGroups,
+      hitAreas,
+      sankeyData,
+      hiddenLabels,
+    );
 
     if (animate) {
       svg
@@ -399,24 +410,30 @@ export default class extends Controller {
       .style("transition", "opacity 0.3s ease");
   }
 
-  #drawNodes(svg, nodes, width, nodePadding) {
-    const nodeGroups = svg
-      .append("g")
-      .selectAll("g")
-      .data(nodes)
-      .join("g")
-      .style("transition", "opacity 0.3s ease");
-
-    // Under the bar, so the bar itself still takes its own clicks.
+  // Invisible bands around each bar, reaching halfway to its neighbours, so a
+  // bar thinner than a pixel can still be hovered and clicked.
+  #drawHitAreas(svg, nodes, nodePadding) {
     const hitBands = sankeyHitBands(nodes, { edge: nodePadding / 2 });
-    nodeGroups
-      .append("rect")
+    return svg
+      .append("g")
+      .selectAll("rect")
+      .data(nodes)
+      .join("rect")
       .attr("class", "sankey-hit-area")
       .attr("x", (d) => d.x0)
       .attr("width", (d) => d.x1 - d.x0)
       .attr("y", (d) => hitBands.get(d).y0)
       .attr("height", (d) => hitBands.get(d).y1 - hitBands.get(d).y0)
       .attr("fill", "transparent");
+  }
+
+  #drawNodes(svg, nodes, width) {
+    const nodeGroups = svg
+      .append("g")
+      .selectAll("g")
+      .data(nodes)
+      .join("g")
+      .style("transition", "opacity 0.3s ease");
 
     nodeGroups
       .append("path")
@@ -566,7 +583,13 @@ export default class extends Controller {
     });
   }
 
-  #attachHoverEvents(linkPaths, nodeGroups, sankeyData, hiddenLabels) {
+  #attachHoverEvents(
+    linkPaths,
+    nodeGroups,
+    hitAreas,
+    sankeyData,
+    hiddenLabels,
+  ) {
     const applyHover = (targetLinks) => {
       const targetSet = new Set(targetLinks);
       const connectedNodes = new Set(
@@ -626,17 +649,36 @@ export default class extends Controller {
         this.#hideTooltip();
       });
 
+    const pointTo = (selection) =>
+      selection
+        .style("cursor", (d) => (this.#nodeAction(d) ? "pointer" : "default"))
+        .on("click", (event, d) => {
+          event.stopPropagation();
+          this.#activateNode(d);
+        })
+        .on("mouseenter", (event, d) => {
+          applyHover(
+            sankeyData.links.filter((l) => l.source === d || l.target === d),
+          );
+          this.#showTooltip(
+            event,
+            d.value,
+            d.percentage,
+            this.#tooltipContext(this.#esc(d.name)),
+          );
+        })
+        .on("mousemove", (event) => this.#updateTooltipPosition(event))
+        .on("mouseleave", () => {
+          resetHover();
+          this.#hideTooltip();
+        });
+
     // One focus target per node; its bar and label share the same action.
-    nodeGroups
+    pointTo(nodeGroups)
       .attr("data-node-id", (d) => d.id)
       .attr("tabindex", (d) => (this.#nodeAction(d) ? 0 : null))
       .attr("role", (d) => this.#nodeAction(d))
       .attr("aria-label", (d) => `${d.name}, ${this.#formatCurrency(d.value)}`)
-      .style("cursor", (d) => (this.#nodeAction(d) ? "pointer" : "default"))
-      .on("click", (event, d) => {
-        event.stopPropagation();
-        this.#activateNode(d);
-      })
       .on("keydown", (event, d) => {
         if (!["Enter", " "].includes(event.key) || !this.#nodeAction(d)) return;
         event.preventDefault();
@@ -648,23 +690,9 @@ export default class extends Controller {
           sankeyData.links.filter((l) => l.source === d || l.target === d),
         );
       })
-      .on("blur", resetHover)
-      .on("mouseenter", (event, d) => {
-        applyHover(
-          sankeyData.links.filter((l) => l.source === d || l.target === d),
-        );
-        this.#showTooltip(
-          event,
-          d.value,
-          d.percentage,
-          this.#tooltipContext(this.#esc(d.name)),
-        );
-      })
-      .on("mousemove", (event) => this.#updateTooltipPosition(event))
-      .on("mouseleave", () => {
-        resetHover();
-        this.#hideTooltip();
-      });
+      .on("blur", resetHover);
+    // The invisible band that makes a thin bar reachable acts as its bar.
+    pointTo(hitAreas);
     nodeGroups.selectAll("text").style("cursor", "inherit");
 
     if (this.focusAfterDraw) {

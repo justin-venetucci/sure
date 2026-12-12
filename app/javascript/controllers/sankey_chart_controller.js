@@ -180,15 +180,26 @@ export default class extends Controller {
 
     this.#createGradients(svg, sankeyData.links);
 
+    // Behind the flows, so a flow crossing a bar's column keeps its own hover.
+    const hitAreas = this.#drawHitAreas(
+      svg,
+      sankeyData.nodes,
+      effectivePadding,
+    );
     const linkPaths = this.#drawLinks(svg, sankeyData.links);
     const { nodeGroups, hiddenLabels } = this.#drawNodes(
       svg,
       sankeyData.nodes,
       width,
-      effectivePadding,
     );
 
-    this.#attachHoverEvents(linkPaths, nodeGroups, sankeyData, hiddenLabels);
+    this.#attachHoverEvents(
+      linkPaths,
+      nodeGroups,
+      hitAreas,
+      sankeyData,
+      hiddenLabels,
+    );
 
     if (animate) {
       svg
@@ -368,26 +379,34 @@ export default class extends Controller {
       .style("transition", "opacity 0.3s ease");
   }
 
-  #drawNodes(svg, nodes, width, nodePadding) {
+  // Invisible bands around each bar, reaching halfway to its neighbours, so a
+  // bar thinner than a pixel can still be hovered and clicked.
+  #drawHitAreas(svg, nodes, nodePadding) {
+    const hitBands = sankeyHitBands(nodes, { edge: nodePadding / 2 });
+    return (
+      svg
+        .append("g")
+        .selectAll("rect")
+        .data(nodes)
+        .join("rect")
+        .attr("class", "sankey-hit-area")
+        .attr("x", (d) => d.x0)
+        .attr("width", (d) => d.x1 - d.x0)
+        .attr("y", (d) => hitBands.get(d).y0)
+        .attr("height", (d) => hitBands.get(d).y1 - hitBands.get(d).y0)
+        // Stays under its bar while a resize stretches the drawing.
+        .attr("data-settled-resize-keep-width", "")
+        .attr("fill", "transparent")
+    );
+  }
+
+  #drawNodes(svg, nodes, width) {
     const nodeGroups = svg
       .append("g")
       .selectAll("g")
       .data(nodes)
       .join("g")
       .style("transition", "opacity 0.3s ease");
-
-    // Under the bar, so the bar itself still takes its own clicks.
-    const hitBands = sankeyHitBands(nodes, { edge: nodePadding / 2 });
-    nodeGroups
-      .append("rect")
-      .attr("class", "sankey-hit-area")
-      .attr("x", (d) => d.x0)
-      .attr("width", (d) => d.x1 - d.x0)
-      .attr("y", (d) => hitBands.get(d).y0)
-      .attr("height", (d) => hitBands.get(d).y1 - hitBands.get(d).y0)
-      // Stays under its bar while a resize stretches the drawing.
-      .attr("data-settled-resize-keep-width", "")
-      .attr("fill", "transparent");
 
     nodeGroups
       .append("path")
@@ -539,7 +558,13 @@ export default class extends Controller {
     });
   }
 
-  #attachHoverEvents(linkPaths, nodeGroups, sankeyData, hiddenLabels) {
+  #attachHoverEvents(
+    linkPaths,
+    nodeGroups,
+    hitAreas,
+    sankeyData,
+    hiddenLabels,
+  ) {
     const applyHover = (targetLinks) => {
       const targetSet = new Set(targetLinks);
       const connectedNodes = new Set(
@@ -599,37 +624,38 @@ export default class extends Controller {
         this.#hideTooltip();
       });
 
-    // Hover on node bars (not just text), including the invisible band
-    // that makes a thin bar reachable.
-    nodeGroups
-      .selectAll("path, .sankey-hit-area")
-      .style("cursor", (d) =>
-        sankeyNodeHasChildren(this.#drillableData(), d.id) ||
-        isNavigableCategoryNode(d.id)
-          ? "pointer"
-          : "default",
-      )
-      .on("mouseenter", (event, d) => {
-        const connectedLinks = sankeyData.links.filter(
-          (l) => l.source === d || l.target === d,
-        );
-        applyHover(connectedLinks);
-        this.#showTooltip(
-          event,
-          d.value,
-          d.percentage,
-          this.#tooltipContext(this.#esc(d.name)),
-        );
-      })
-      .on("mousemove", (event) => this.#updateTooltipPosition(event))
-      .on("click", (event, d) => {
-        event.stopPropagation();
-        this.#activateBar(d);
-      })
-      .on("mouseleave", () => {
-        resetHover();
-        this.#hideTooltip();
-      });
+    // Hover on node bars (not just text), and on the invisible band that
+    // makes a thin bar reachable.
+    for (const bars of [nodeGroups.selectAll("path"), hitAreas]) {
+      bars
+        .style("cursor", (d) =>
+          sankeyNodeHasChildren(this.#drillableData(), d.id) ||
+          isNavigableCategoryNode(d.id)
+            ? "pointer"
+            : "default",
+        )
+        .on("mouseenter", (event, d) => {
+          const connectedLinks = sankeyData.links.filter(
+            (l) => l.source === d || l.target === d,
+          );
+          applyHover(connectedLinks);
+          this.#showTooltip(
+            event,
+            d.value,
+            d.percentage,
+            this.#tooltipContext(this.#esc(d.name)),
+          );
+        })
+        .on("mousemove", (event) => this.#updateTooltipPosition(event))
+        .on("click", (event, d) => {
+          event.stopPropagation();
+          this.#activateBar(d);
+        })
+        .on("mouseleave", () => {
+          resetHover();
+          this.#hideTooltip();
+        });
+    }
 
     nodeGroups
       .selectAll("text")

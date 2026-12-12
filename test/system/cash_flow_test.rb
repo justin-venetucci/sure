@@ -145,6 +145,62 @@ class CashFlowTest < ApplicationSystemTestCase
     assert_equal [ "Sankey Fees" ], query.dig("q", "categories")
   end
 
+  test "a flow crossing a bar's column keeps its hover over the bar's hit area" do
+    @user.update!(preferences: @user.preferences.merge("cashflow_sankey_group_by" => "account"))
+    salary = @user.family.accounts.create!(name: "Sankey salary", currency: "USD", balance: 0, accountable: Depository.new)
+    card = @user.family.accounts.create!(name: "Sankey card", currency: "USD", balance: 0, accountable: Depository.new)
+    create_transaction(account: salary, amount: -1000, date: @month)
+    create_transaction(account: salary, category: @child, amount: 900, date: @month)
+    create_transaction(account: card, category: @child, amount: 100, date: @month)
+    create_transfer(from_account: salary, to_account: card, amount: 100, date: @month)
+    sign_in @user
+    visit root_path(start_date: @month.iso8601, end_date: Date.current.iso8601)
+    assert_selector "#cashflow-preview svg .sankey-link"
+
+    # A point in some bar's hit area, outside the bar, where a visible flow
+    # passes (the salary account's flow past the card's column).
+    point = page.evaluate_script(<<~JS)
+      (() => {
+        const svg = document.querySelector("#cashflow-preview [data-controller='preview-sankey-chart'] svg");
+        svg.scrollIntoView({ block: "center" });
+        const links = Array.from(svg.querySelectorAll(".sankey-link"));
+        for (const area of svg.querySelectorAll(".sankey-hit-area")) {
+          const node = area.__data__;
+          const box = area.getBBox();
+          const x = box.x + box.width / 2;
+          const toScreen = (y) => new DOMPoint(x, y).matrixTransform(area.getScreenCTM());
+          const linkAt = (y) => {
+            if (y >= node.y0 && y <= node.y1) return null;
+            const screen = toScreen(y);
+            return links.find((path) => path.isPointInStroke(screen.matrixTransform(path.getScreenCTM().inverse())));
+          };
+          // The middle of a run at least 2px tall, so a rounded mouse position stays on the flow.
+          let start = null;
+          for (let y = box.y + 0.25; y <= box.y + box.height; y += 0.5) {
+            const link = linkAt(y);
+            if (link && start === null) start = y;
+            if (start !== null && (!link || link !== linkAt(start))) {
+              if (y - start >= 2) {
+                const flow = linkAt(start);
+                const screen = toScreen((start + y - 0.5) / 2);
+                const hit = document.elementFromPoint(screen.x, screen.y);
+                return { x: screen.x, y: screen.y, bar: node.name, source: flow.__data__.source.name,
+                         target: flow.__data__.target.name, hitIsLink: hit?.classList.contains("sankey-link") ?? false };
+              }
+              start = link ? y : null;
+            }
+          }
+        }
+        return null;
+      })()
+    JS
+    assert point, "expected a flow to cross a bar's hit area"
+    assert point["hitIsLink"], "the flow, not #{point["bar"]}'s hit area, should take the pointer"
+
+    page.driver.browser.action.move_to_location(point["x"].round, point["y"].round).perform
+    assert_selector ".chart-tooltip", text: "#{point["source"]} → #{point["target"]}"
+  end
+
   test "closing the expanded chart returns focus to Expand after keyboard zoom" do
     sign_in @user
     [ :escape, :close_button ].each do |closing|
